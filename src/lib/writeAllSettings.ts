@@ -31,6 +31,8 @@ import {
   buildBypassWriteCmd,
   buildPumpsecWriteCmd,
   buildDateSyncWriteCmd,
+  buildPumpScheduleWriteCmd,
+  PUMP_SCHEDULE_COUNT,
   buildPrinterWriteCmd,
   buildPrntnWriteCmd,
   buildPrntpWriteCmd,
@@ -80,8 +82,8 @@ export async function writeAllSettings(callbacks: WriteAllCallbacks): Promise<bo
 
   // Approximate total steps for progress bar
   // Server:2, Protocol:2, WiFi:up to 5, GPS:3, IO:up to 6+2, RS:6, FLS:6,
-  // Pumps:4, PumpFmt:4, Keyboard:2, Security:5 (incl. DATE), Printer:4, Ethernet:1, Camera:CAMERA_SLOT_COUNT
-  const TOTAL_STEPS = 52 + CAMERA_SLOT_COUNT;
+  // Pumps:4, PumpFmt:4, Keyboard:2, Security:5 (incl. DATE) + PMPSCHD:2, Printer:4, Ethernet:1, Camera:CAMERA_SLOT_COUNT
+  const TOTAL_STEPS = 52 + PUMP_SCHEDULE_COUNT + CAMERA_SLOT_COUNT;
   let step = 0;
   let errors: string[] = [];
 
@@ -331,6 +333,17 @@ export async function writeAllSettings(callbacks: WriteAllCallbacks): Promise<bo
       if (isPasswordError(r)) { await callbacks.onPasswordError(); return false; }
       if (isErrorResponse(r)) errors.push(`DATE: ${r.trim()}`);
     } else { step++; }
+
+    if (settings.securitySchedules) {
+      for (let i = 0; i < PUMP_SCHEDULE_COUNT; i++) {
+        const sch = settings.securitySchedules[i];
+        if (!sch) { step++; continue; }
+        progress(`PMPSCHD${i + 1}`);
+        const r = await send(buildPumpScheduleWriteCmd(password, i + 1, sch));
+        if (isPasswordError(r)) { await callbacks.onPasswordError(); return false; }
+        if (isErrorResponse(r)) errors.push(`PMPSCHD${i + 1}: ${r.trim()}`);
+      }
+    } else { step += PUMP_SCHEDULE_COUNT; }
 
     // ---- Printer ----
     if (settings.printerSettings) {

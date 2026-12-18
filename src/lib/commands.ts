@@ -1554,6 +1554,109 @@ export function parsePumpsecResponse(raw: string): PumpsecParams | null {
   };
 }
 
+// ---- Pump schedule / shifts (PMPSCHD1, PMPSCHD2) ----
+
+/**
+ * Fueling shift: pumps are allowed to dispense only inside an enabled shift.
+ * Read:  `$PASS;PMPSCHDn;GET` → `$PMPSCHDn;ENABLED;TZ;START;STOP;WEEKDAYS`
+ * Write: `$PASS;PMPSCHDn;SET;ENABLED;TZ;START;STOP;WEEKDAYS`
+ *
+ * Example response: `$PMPSCHD1;0;+0;00:00;00:00;127`
+ * - TZ: signed GMT offset in hours ("+3", "-5", "+0")
+ * - START/STOP: "HH:MM" in that time zone
+ * - WEEKDAYS: decimal bitmask, bit0=Sunday … bit6=Saturday (127 = every day)
+ */
+export interface PumpScheduleParams {
+  enabled: boolean;
+  timeZone: string;
+  startTime: string;
+  stopTime: string;
+  weekdays: number;
+}
+
+/** Number of shifts the firmware supports (PMPSCHD1..PMPSCHD2). */
+export const PUMP_SCHEDULE_COUNT = 2;
+
+export const EMPTY_PUMP_SCHEDULE: PumpScheduleParams = {
+  enabled: false,
+  timeZone: '+0',
+  startTime: '00:00',
+  stopTime: '00:00',
+  weekdays: 127,
+};
+
+/** GMT offset dropdown: -12 … +14, zero written as "+0" (as the device reports it). */
+export const PUMP_SCHEDULE_TZ_OPTIONS: Array<{ value: string; label: string }> =
+  Array.from({ length: 27 }, (_, i) => {
+    const v = i - 12;
+    const s = v >= 0 ? `+${v}` : String(v);
+    return { value: s, label: `GMT${s}` };
+  });
+
+/** Normalize a GMT offset to the device form: "3" → "+3", "0" → "+0", "-05" → "-5". */
+export function normalizeScheduleTz(raw: string): string {
+  const t = raw.trim();
+  if (!/^[+-]?\d{1,2}$/.test(t)) return t || '+0';
+  const v = parseInt(t, 10);
+  return v >= 0 ? `+${v}` : String(v);
+}
+
+/**
+ * Normalize user/device time input to "HH:MM". Accepts "8:5", "0830", "830".
+ * Returns null when the value is not a valid 24-hour time.
+ */
+export function normalizeScheduleTime(raw: string): string | null {
+  const t = raw.trim();
+  let h: number;
+  let m: number;
+  const colon = t.match(/^(\d{1,2}):(\d{1,2})$/);
+  if (colon) {
+    h = parseInt(colon[1], 10);
+    m = parseInt(colon[2], 10);
+  } else if (/^\d{3,4}$/.test(t)) {
+    h = parseInt(t.slice(0, t.length - 2), 10);
+    m = parseInt(t.slice(-2), 10);
+  } else {
+    return null;
+  }
+  if (h > 23 || m > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function buildPumpScheduleReadCmd(password: string, index: number): string {
+  return buildCmd(password, `PMPSCHD${index}`, ['GET']);
+}
+
+export function buildPumpScheduleWriteCmd(password: string, index: number, p: PumpScheduleParams): string {
+  return buildCmd(password, `PMPSCHD${index}`, [
+    'SET',
+    p.enabled ? '1' : '0',
+    normalizeScheduleTz(p.timeZone),
+    normalizeScheduleTime(p.startTime) ?? '00:00',
+    normalizeScheduleTime(p.stopTime) ?? '00:00',
+    String(p.weekdays & 0x7f),
+  ]);
+}
+
+/** Parse `$PMPSCHDn;ENABLED;TZ;START;STOP;WEEKDAYS`. */
+export function parsePumpScheduleResponse(raw: string): { index: number; params: PumpScheduleParams } | null {
+  const t = raw.trim().replace(/^\$/, '');
+  const parts = t.split(';');
+  const m = (parts[0] ?? '').match(/^PMPSCHD(\d+)$/);
+  if (!m || parts.length < 6) return null;
+  const weekdays = parseInt(parts[5] ?? '', 10);
+  return {
+    index: parseInt(m[1], 10),
+    params: {
+      enabled:   parts[1] === '1',
+      timeZone:  normalizeScheduleTz(parts[2] ?? '+0'),
+      startTime: normalizeScheduleTime(parts[3] ?? '') ?? '00:00',
+      stopTime:  normalizeScheduleTime(parts[4] ?? '') ?? '00:00',
+      weekdays:  Number.isFinite(weekdays) ? weekdays & 0x7f : 127,
+    },
+  };
+}
+
 // ---- Printer tab commands (PRINTER / PRNTN / PRNTP / PRNTW) ----
 
 /**

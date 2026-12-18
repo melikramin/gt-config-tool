@@ -28,6 +28,10 @@ import {
   buildUimxReadCmd,
   buildEmstopReadCmd,
   buildTagcfgReadCmd,
+  buildPumpScheduleReadCmd,
+  parsePumpScheduleResponse,
+  PUMP_SCHEDULE_COUNT,
+  type PumpScheduleParams,
   buildBypassReadCmd,
   buildPumpsecReadCmd,
   buildDateReadCmd,
@@ -159,8 +163,8 @@ export async function readAllSettings(callbacks: ReadAllCallbacks): Promise<bool
 
   // Total steps for progress
   // Server:2, Protocol:2, WiFi:1+up to 5, GPS:3, IO:1+6+2, RS:6, FLS:6,
-  // Pumps:4, PumpFmt:4, Keyboard:2, Security:5 (incl. DATE), Printer:4, Camera:CAMERA_SLOT_COUNT
-  const TOTAL_STEPS = 53 + CAMERA_SLOT_COUNT;
+  // Pumps:4, PumpFmt:4, Keyboard:2, Security:5 (incl. DATE) + PMPSCHD:2, Printer:4, Camera:CAMERA_SLOT_COUNT
+  const TOTAL_STEPS = 53 + PUMP_SCHEDULE_COUNT + CAMERA_SLOT_COUNT;
   let step = 0;
 
   const progress = (text: string) => {
@@ -381,8 +385,27 @@ export async function readAllSettings(callbacks: ReadAllCallbacks): Promise<bool
     if (isPasswordError(dateResp)) { await callbacks.onPasswordError(); return false; }
     const dateSync = (!isErrorResponse(dateResp) && parseDateSyncResponse(dateResp)) || { ...EMPTY_DATE_SYNC };
 
+    // Fueling shifts — older firmware answers CE (or nothing): keep null so the panel hides.
+    let schedules: PumpScheduleParams[] | null = [];
+    for (let i = 1; i <= PUMP_SCHEDULE_COUNT; i++) {
+      progress(`PMPSCHD${i}`);
+      if (!schedules) continue;
+      let r: string;
+      try {
+        r = await window.serial.sendCommand(buildPumpScheduleReadCmd(password, i));
+      } catch {
+        schedules = null;
+        continue;
+      }
+      if (isPasswordError(r)) { await callbacks.onPasswordError(); return false; }
+      const parsed = !isErrorResponse(r) ? parsePumpScheduleResponse(r) : null;
+      if (parsed) schedules.push(parsed.params);
+      else schedules = null;
+    }
+
     settings.setSecuritySettings(emstop, tagcfg, bypass, pumpsec);
     settings.setSecurityDateSync(dateSync);
+    settings.setSecuritySchedules(schedules);
 
     // ---- Printer ----
     progress('PRINTER');

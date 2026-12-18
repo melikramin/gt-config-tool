@@ -1,8 +1,6 @@
-Release 2.1.12 — GT-2 / GT-4 improvements
+Release 2.1.13 — Fueling shifts
 
 What's new
-• Disconnected state — when no device is connected, only the Status tab is shown with a hint to connect a device. The tab set appears after connecting, according to the device model.
-• Status (GT-2 / GT-4) — device name is taken from the REP command (e.g. GT2X).
-• Diagnostics (GT-2 / GT-4) — WiFi log channel added.
-• System (GT-2 / GT-4) — BLE module update now uses BLE;UPDATE; new "BLE Module Reset" button (BLE;RESET).
-• Server (GT-2 / GT-4) — an unconfigured server now defaults to the WiFi channel instead of GSM (these devices have no GSM). The "GT2 Slave" protocol is renamed to "GT2".
+• Security — new "Shifts (fueling schedule)" panel: up to two shifts (PMPSCHD1, PMPSCHD2). Fueling is allowed only within an enabled shift. Each shift has its own time zone, start/end time (HH:MM) and allowed weekdays.
+• Shifts are included in Read All / Write All and in .gtcfg templates.
+• On firmware without shift support the panel is hidden.

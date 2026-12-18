@@ -19,6 +19,10 @@ import {
   parseBypassResponse,
   parsePumpsecResponse,
   parseDateSyncResponse,
+  buildPumpScheduleReadCmd,
+  buildPumpScheduleWriteCmd,
+  parsePumpScheduleResponse,
+  PUMP_SCHEDULE_COUNT,
   TAGCFG_MODE_VALUES,
   TAGCFG_BYTE_LEN_VALUES,
   TAGCFG_ENDIAN_VALUES,
@@ -29,8 +33,11 @@ import {
   type BypassParams,
   type PumpsecParams,
   type DateSyncParams,
+  type PumpScheduleParams,
 } from '../../lib/commands';
 import type { Translations } from '../../i18n/types';
+import { Panel, Checkbox, Select, NumberInput, TextInput } from './security/ui';
+import { PumpSchedulePanel, schedulesValid } from './security/PumpSchedulePanel';
 
 // ---- Defaults ----
 
@@ -68,86 +75,6 @@ function isPasswordError(response: string): boolean {
   return response.trim().endsWith(';PE');
 }
 
-// ---- UI helpers ----
-
-const Panel: FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
-  <div className="bg-zinc-900 border border-zinc-700 rounded p-3">
-    <h3 className="text-sm font-semibold text-zinc-300 mb-3 border-b border-zinc-700 pb-1">{title}</h3>
-    {children}
-  </div>
-);
-
-const Checkbox: FC<{
-  label: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  disabled?: boolean;
-}> = ({ label, checked, onChange, disabled }) => (
-  <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-    <input
-      type="checkbox"
-      checked={checked}
-      onChange={(e) => onChange(e.target.checked)}
-      disabled={disabled}
-      className="accent-blue-500"
-    />
-    <span>{label}</span>
-  </label>
-);
-
-const Select: FC<{
-  value: string;
-  onChange: (v: string) => void;
-  options: Array<{ value: string; label: string }>;
-  disabled?: boolean;
-  className?: string;
-}> = ({ value, onChange, options, disabled, className }) => (
-  <select
-    value={value}
-    onChange={(e) => onChange(e.target.value)}
-    disabled={disabled}
-    className={`bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-xs text-zinc-200 disabled:opacity-50 focus:border-blue-500 focus:outline-none ${className ?? ''}`}
-  >
-    {options.map((o) => (
-      <option key={o.value} value={o.value}>{o.label}</option>
-    ))}
-  </select>
-);
-
-const NumberInput: FC<{
-  value: string;
-  onChange: (v: string) => void;
-  disabled?: boolean;
-  className?: string;
-  step?: string;
-}> = ({ value, onChange, disabled, className, step }) => (
-  <input
-    type="number"
-    value={value}
-    step={step}
-    onChange={(e) => onChange(e.target.value)}
-    disabled={disabled}
-    className={`bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-xs text-zinc-200 disabled:opacity-50 focus:border-blue-500 focus:outline-none ${className ?? ''}`}
-  />
-);
-
-const TextInput: FC<{
-  value: string;
-  onChange: (v: string) => void;
-  disabled?: boolean;
-  className?: string;
-  maxLength?: number;
-}> = ({ value, onChange, disabled, className, maxLength }) => (
-  <input
-    type="text"
-    value={value}
-    maxLength={maxLength}
-    onChange={(e) => onChange(e.target.value)}
-    disabled={disabled}
-    className={`bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-xs text-zinc-200 disabled:opacity-50 focus:border-blue-500 focus:outline-none ${className ?? ''}`}
-  />
-);
-
 // ---- Main component ----
 
 export const SecurityTab: FC = () => {
@@ -160,12 +87,15 @@ export const SecurityTab: FC = () => {
   const storeBypass = useSettingsStore((s) => s.securityBypass);
   const storePumpsec = useSettingsStore((s) => s.securityPumpsec);
   const storeDateSync = useSettingsStore((s) => s.securityDateSync);
+  const storeSchedules = useSettingsStore((s) => s.securitySchedules);
 
   const [emstop, setEmstop] = useState<EmstopParams>(() => storeEmstop || EMPTY_EMSTOP);
   const [tagcfg, setTagcfg] = useState<TagcfgParams>(() => storeTagcfg || EMPTY_TAGCFG);
   const [bypass, setBypass] = useState<BypassParams>(() => storeBypass || EMPTY_BYPASS);
   const [pumpsec, setPumpsec] = useState<PumpsecParams>(() => storePumpsec || EMPTY_PUMPSEC);
   const [dateSync, setDateSync] = useState<DateSyncParams>(() => storeDateSync || EMPTY_DATE_SYNC);
+  // null = firmware without PMPSCHD support (or not read yet) → panel hidden
+  const [schedules, setSchedules] = useState<PumpScheduleParams[] | null>(() => storeSchedules);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
@@ -177,7 +107,8 @@ export const SecurityTab: FC = () => {
     if (storeBypass) setBypass(storeBypass);
     if (storePumpsec) setPumpsec(storePumpsec);
     if (storeDateSync) setDateSync(storeDateSync);
-  }, [storeEmstop, storeTagcfg, storeBypass, storePumpsec, storeDateSync]);
+    setSchedules(storeSchedules);
+  }, [storeEmstop, storeTagcfg, storeBypass, storePumpsec, storeDateSync, storeSchedules]);
 
   useEffect(() => {
     if (!isConnected) {
@@ -186,6 +117,7 @@ export const SecurityTab: FC = () => {
       setBypass(EMPTY_BYPASS);
       setPumpsec(EMPTY_PUMPSEC);
       setDateSync(EMPTY_DATE_SYNC);
+      setSchedules(null);
       setStatusMsg('');
     }
   }, [isConnected]);
@@ -233,13 +165,27 @@ export const SecurityTab: FC = () => {
       const ds = parseDateSyncResponse(respD);
       if (!ds) throw new Error('DATE: malformed response');
 
+      // Fueling shifts: CE / no answer on older firmware → unsupported, hide the panel.
+      let sch: PumpScheduleParams[] | null = [];
+      for (let i = 1; i <= PUMP_SCHEDULE_COUNT && sch; i++) {
+        let r: string;
+        try { r = await window.serial.sendCommand(buildPumpScheduleReadCmd(password, i)); }
+        catch { sch = null; break; }
+        if (isPasswordError(r)) { await handlePasswordError(); return; }
+        const parsed = !isErrorResponse(r) ? parsePumpScheduleResponse(r) : null;
+        if (parsed) sch.push(parsed.params);
+        else sch = null;
+      }
+
       setEmstop(e);
       setTagcfg(tc);
       setBypass(b);
       setPumpsec(p);
       setDateSync(ds);
+      setSchedules(sch);
       useSettingsStore.getState().setSecuritySettings(e, tc, b, p);
       useSettingsStore.getState().setSecurityDateSync(ds);
+      useSettingsStore.getState().setSecuritySchedules(sch);
       setStatusMsg(t('sec.readSuccess'));
     } catch (err) {
       setStatusMsg(`${t('sec.readError')}: ${err instanceof Error ? err.message : String(err)}`);
@@ -255,6 +201,10 @@ export const SecurityTab: FC = () => {
 
   const saveSettings = useCallback(async () => {
     if (!isConnected) return;
+    if (schedules && !schedulesValid(schedules)) {
+      setStatusMsg(t('sec.scheduleInvalidTime'));
+      return;
+    }
     setSaving(true);
     setStatusMsg(t('sec.saving'));
 
@@ -279,6 +229,15 @@ export const SecurityTab: FC = () => {
       if (isPasswordError(respD)) { await handlePasswordError(); return; }
       if (isErrorResponse(respD)) throw new Error(`DATE: ${respD.trim()}`);
       useSettingsStore.getState().setSecurityDateSync(dateSync);
+
+      if (schedules) {
+        for (let i = 0; i < schedules.length; i++) {
+          const r = await window.serial.sendCommand(buildPumpScheduleWriteCmd(password, i + 1, schedules[i]));
+          if (isPasswordError(r)) { await handlePasswordError(); return; }
+          if (isErrorResponse(r)) throw new Error(`PMPSCHD${i + 1}: ${r.trim()}`);
+        }
+        useSettingsStore.getState().setSecuritySchedules(schedules);
+      }
       // Refresh the cache so the saved values survive a tab switch.
       useSettingsStore.getState().setSecuritySettings(emstop, tagcfg, bypass, pumpsec);
 
@@ -288,7 +247,7 @@ export const SecurityTab: FC = () => {
     } finally {
       setSaving(false);
     }
-  }, [isConnected, password, emstop, tagcfg, bypass, pumpsec, dateSync, handlePasswordError, t]);
+  }, [isConnected, password, emstop, tagcfg, bypass, pumpsec, dateSync, schedules, handlePasswordError, t]);
 
   const updateEmstop = useCallback(<K extends keyof EmstopParams>(k: K, v: EmstopParams[K]) => {
     setEmstop((prev) => ({ ...prev, [k]: v }));
@@ -304,6 +263,10 @@ export const SecurityTab: FC = () => {
   }, []);
   const updateDateSync = useCallback(<K extends keyof DateSyncParams>(k: K, v: DateSyncParams[K]) => {
     setDateSync((prev) => ({ ...prev, [k]: v }));
+  }, []);
+
+  const updateSchedule = useCallback((index: number, v: PumpScheduleParams) => {
+    setSchedules((prev) => (prev ? prev.map((s, i) => (i === index ? v : s)) : prev));
   }, []);
 
   const busy = loading || saving;
@@ -601,6 +564,11 @@ export const SecurityTab: FC = () => {
             />
           </div>
         </Panel>
+
+        {/* Panel 8: Fueling shifts (only when the firmware supports PMPSCHD) */}
+        {schedules && (
+          <PumpSchedulePanel schedules={schedules} onChange={updateSchedule} disabled={busy} />
+        )}
       </div>
 
       {/* Read / Save buttons */}

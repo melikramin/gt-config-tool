@@ -36,6 +36,11 @@ import {
   buildBypassWriteCmd,
   buildPumpsecWriteCmd,
   buildDateSyncWriteCmd,
+  buildPumpScheduleWriteCmd,
+  parsePumpScheduleResponse,
+  PUMP_SCHEDULE_COUNT,
+  EMPTY_PUMP_SCHEDULE,
+  type PumpScheduleParams,
   buildPrinterWriteCmd,
   buildPrntnWriteCmd,
   buildPrntpWriteCmd,
@@ -243,6 +248,11 @@ export function buildTemplateCommands(): string[] | null {
   if (settings.securityDateSync) {
     lines.push(buildDateSyncWriteCmd(password, settings.securityDateSync));
   }
+  if (settings.securitySchedules) {
+    settings.securitySchedules.forEach((sch, i) => {
+      lines.push(buildPumpScheduleWriteCmd(password, i + 1, sch));
+    });
+  }
 
   // ---- Printer ----
   if (settings.printerSettings) {
@@ -303,12 +313,13 @@ function lineToResponse(line: string): { cmd: string; response: string } | null 
     'ETH',
   ];
 
-  // Pattern-based: WIFINETn, ENCODERn, LLSn, CAMERAn
+  // Pattern-based: WIFINETn, ENCODERn, LLSn, CAMERAn, PMPSCHDn
   const isSetPattern =
     /^WIFINET\d+$/.test(cmd) ||
     /^ENCODER\d+$/.test(cmd) ||
     /^LLS\d+$/.test(cmd) ||
-    /^CAMERA\d+$/.test(cmd);
+    /^CAMERA\d+$/.test(cmd) ||
+    /^PMPSCHD\d+$/.test(cmd);
 
   let effectiveParams = params;
   if ((COMMANDS_WITH_SET.includes(cmd) || isSetPattern) && params[0] === 'SET') {
@@ -354,6 +365,7 @@ export function loadTemplateFromText(text: string): number {
   let bypass = settings.securityBypass;
   let pumpsec = settings.securityPumpsec;
   let dateSync = settings.securityDateSync;
+  const schedules: Map<number, PumpScheduleParams> = new Map();
   let printer = settings.printerSettings;
   let stationName: string | null = null;
   let phone: string | null = null;
@@ -519,6 +531,11 @@ export function loadTemplateFromText(text: string): number {
       if (ds) { dateSync = ds; parsed++; }
       continue;
     }
+    if (/^PMPSCHD\d+$/.test(cmd)) {
+      const p = parsePumpScheduleResponse(response);
+      if (p && p.index >= 1 && p.index <= PUMP_SCHEDULE_COUNT) { schedules.set(p.index, p.params); parsed++; }
+      continue;
+    }
 
     // ---- Printer ----
     if (cmd === 'PRINTER') {
@@ -657,6 +674,11 @@ export function loadTemplateFromText(text: string): number {
   }
   if (dateSync) {
     settings.setSecurityDateSync(dateSync ?? settings.securityDateSync ?? { ...EMPTY_DATE_SYNC });
+  }
+  if (schedules.size > 0) {
+    const existing = settings.securitySchedules;
+    settings.setSecuritySchedules(Array.from({ length: PUMP_SCHEDULE_COUNT }, (_, i) =>
+      schedules.get(i + 1) ?? existing?.[i] ?? { ...EMPTY_PUMP_SCHEDULE }));
   }
 
   if (printer || stationName != null || phone != null || website != null) {
